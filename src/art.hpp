@@ -15,7 +15,7 @@ inline float dist(Color a, Color b) {
 // k-means: reduces the picture to at most k colors. Transparent pixels stay -1.
 inline std::vector<int> quantize(std::vector<Color> const& px, std::vector<bool> const& solid, int k, std::vector<Color>& palette) {
     std::vector<int> out(px.size(), -1);
-    std::vector<float> far(px.size(), 1e30f);
+    std::vector<float> nearest(px.size(), 1e30f);
     size_t first = std::find(solid.begin(), solid.end(), true) - solid.begin();
     if (first == px.size()) return out;
     palette = { px[first] };
@@ -23,8 +23,8 @@ inline std::vector<int> quantize(std::vector<Color> const& px, std::vector<bool>
         size_t best = first; float bestD = 0;
         for (size_t i = 0; i < px.size(); i++) {
             if (!solid[i]) continue;
-            far[i] = std::min(far[i], dist(px[i], palette.back()));
-            if (far[i] > bestD) { bestD = far[i]; best = i; }
+            nearest[i] = std::min(nearest[i], dist(px[i], palette.back()));
+            if (nearest[i] > bestD) { bestD = nearest[i]; best = i; }
         }
         if (bestD < 100) break;
         palette.push_back(px[best]);
