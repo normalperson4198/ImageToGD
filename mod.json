@@ -1,0 +1,76 @@
+{
+    "geode": "5.10.0",
+    "gd": {
+        "win": "2.2081",
+        "android": "2.2081",
+        "mac": "2.2081",
+        "ios": "2.2081"
+    },
+    "version": "v1.1.0",
+    "id": "yourname.image-importer",
+    "name": "Image Importer",
+    "developer": "YourName",
+    "description": "Turn a picture into level objects in the editor.",
+    "settings": {
+        "max-size": {
+            "type": "int",
+            "name": "Max image size (pixels)",
+            "default": 96,
+            "min": 8,
+            "max": 200
+        },
+        "pixel-size": {
+            "type": "int",
+            "name": "Pixel size (editor units, 30 = 1 block)",
+            "default": 5,
+            "min": 1,
+            "max": 30
+        },
+        "object-id": {
+            "type": "int",
+            "name": "Square object ID",
+            "default": 211,
+            "min": 1,
+            "max": 5000
+        },
+        "editor-layer": {
+            "type": "int",
+            "name": "Editor layer for the image",
+            "default": 100,
+            "min": 0,
+            "max": 9999
+        },
+        "style": {
+            "type": "string",
+            "name": "Style",
+            "default": "Smart",
+            "one-of": [
+                "Smart",
+                "Rectangles",
+                "Pixels",
+                "Dots"
+            ]
+        },
+        "colors": {
+            "type": "int",
+            "name": "Number of colors (fewer = fewer objects)",
+            "default": 24,
+            "min": 2,
+            "max": 128
+        },
+        "dot-object-id": {
+            "type": "int",
+            "name": "Circle object ID (Dots style)",
+            "default": 1764,
+            "min": 1,
+            "max": 5000
+        },
+        "dot-size": {
+            "type": "int",
+            "name": "Dot size %",
+            "default": 100,
+            "min": 10,
+            "max": 400
+        }
+    }
+}
