@@ -6,7 +6,7 @@
         "mac": "2.2081",
         "ios": "2.2081"
     },
-    "version": "v1.2.0",
+    "version": "v1.3.0",
     "id": "yourname.image-importer",
     "name": "Image Importer",
     "developer": "YourName",
@@ -60,6 +60,20 @@
             "default": 100,
             "min": 10,
             "max": 400
+        },
+        "shapes-size": {
+            "type": "int",
+            "name": "Shapes detail (pixels)",
+            "default": 225,
+            "min": 32,
+            "max": 400
+        },
+        "quality": {
+            "type": "int",
+            "name": "Shapes refinement passes (more = sharper, slower)",
+            "default": 20,
+            "min": 0,
+            "max": 100
         }
     }
 }

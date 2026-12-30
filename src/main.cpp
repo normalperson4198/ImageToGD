@@ -12,7 +12,9 @@
 #include <Geode/ui/TextInput.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <thread>
 
 using namespace geode::prelude;
 
@@ -37,6 +39,8 @@ static std::string toHsv(int r, int g, int b) {
     return fmt::format("{}a{:.3f}a{:.3f}a1a1", static_cast<int>(std::round(h)), s, mx - 1.f);
 }
 
+static std::atomic_bool s_busy = false;
+
 static void importImage(LevelEditorLayer* editor, std::filesystem::path const& path, std::string const& style, int maxObjects) {
     auto data = file::readBinary(path);
     if (!data) return alert("Could not read that file.");
@@ -47,7 +51,9 @@ static void importImage(LevelEditorLayer* editor, std::filesystem::path const& p
     if (!pixels) return alert("Unsupported image. Use PNG, JPG or BMP.");
 
     auto mod = Mod::get();
-    int maxSize = static_cast<int>(mod->getSettingValue<int64_t>("max-size"));
+    bool shaped = style == "Shapes";
+    int passes = static_cast<int>(mod->getSettingValue<int64_t>("quality"));
+    int maxSize = static_cast<int>(mod->getSettingValue<int64_t>(shaped ? "shapes-size" : "max-size"));
     float px = static_cast<float>(mod->getSettingValue<int64_t>("pixel-size"));
     int colors = static_cast<int>(mod->getSettingValue<int64_t>("colors"));
     int dotId = static_cast<int>(mod->getSettingValue<int64_t>("dot-object-id"));
@@ -55,14 +61,14 @@ static void importImage(LevelEditorLayer* editor, std::filesystem::path const& p
     int id = static_cast<int>(mod->getSettingValue<int64_t>("object-id"));
     int layer = static_cast<int>(mod->getSettingValue<int64_t>("editor-layer"));
 
-    bool shaped = style == "Shapes";
     float shrink = std::min(1.f, static_cast<float>(maxSize) / std::max(w, h));
     int outW = std::max(1, static_cast<int>(w * shrink));
     int outH = std::max(1, static_cast<int>(h * shrink));
 
     bool dots = style == "Dots";
     std::vector<art::Color> palette;
-    std::vector<art::Shape> fitted;
+    std::vector<art::Color> fitSource;
+    std::vector<bool> fitSolid;
     std::vector<art::Rect> shapes;
     while (true) {
     // average each block of source pixels, which keeps edges smoother than picking one
@@ -86,7 +92,8 @@ static void importImage(LevelEditorLayer* editor, std::filesystem::path const& p
         }
     }
     if (shaped) {
-        fitted = art::fit(source, solid, outW, outH, maxObjects);
+        fitSource = std::move(source);
+        fitSolid = std::move(solid);
         break;
     }
     auto grid = art::quantize(source, solid, colors, palette);
@@ -103,6 +110,7 @@ static void importImage(LevelEditorLayer* editor, std::filesystem::path const& p
     }
     stbi_image_free(pixels);
 
+    auto finish = [=](LevelEditorLayer* editor, std::vector<art::Shape> const& fitted) {
     auto win = CCDirector::get()->getWinSize();
     auto center = editor->m_objectLayer->convertToNodeSpace(win / 2);
     float left = center.x - outW * px / 2.f;
@@ -139,6 +147,29 @@ static void importImage(LevelEditorLayer* editor, std::filesystem::path const& p
     if (!count) return alert("The image is fully transparent.");
     editor->createObjectsFromString(objects, true, true);
     alert(fmt::format("Added {} objects on editor layer {}. Save the level to keep them.", count, layer));
+    };
+
+    if (!shaped) return finish(editor, {});
+
+    // fitting takes a while, so it runs off the main thread
+    s_busy = true;
+    auto note = Notification::create("Building image... 0%", NotificationIcon::Loading, 0.f);
+    note->show();
+    std::thread([=, editor = Ref<LevelEditorLayer>(editor), note = Ref<Notification>(note),
+                 source = std::move(fitSource), solid = std::move(fitSolid)]() mutable {
+        auto fitted = art::fit(source, solid, outW, outH, maxObjects, passes, [raw = note.data()](int percent) {
+            queueInMainThread([note = raw, percent] {
+                if (s_busy) note->setString(fmt::format("Building image... {}%", percent));
+            });
+        });
+        // the refs are moved so they are only released on the main thread
+        queueInMainThread([finish, fitted = std::move(fitted), editor = std::move(editor), note = std::move(note)] {
+            s_busy = false;
+            note->hide();
+            if (editor->getParent()) finish(editor, fitted);
+            else alert("The editor was closed, so nothing was added.");
+        });
+    }).detach();
 }
 
 class ImportPopup : public Popup {
@@ -158,9 +189,9 @@ protected:
         label->setScale(.6f);
         m_mainLayer->addChildAtPosition(label, Anchor::Center, { 0.f, 48.f });
 
-        m_max = TextInput::create(120.f, "500");
+        m_max = TextInput::create(120.f, "1000");
         m_max->setCommonFilter(CommonFilter::Uint);
-        m_max->setString("500");
+        m_max->setString("1000");
         m_mainLayer->addChildAtPosition(m_max, Anchor::Center, { 0.f, 22.f });
 
         m_styleSprite = ButtonSprite::create(STYLES[0], 120, true, "bigFont.fnt", "GJ_button_04.png", 30.f, .6f);
@@ -179,7 +210,8 @@ protected:
     }
 
     void onChoose(CCObject*) {
-        int maxObjects = std::clamp(numFromString<int>(m_max->getString()).unwrapOr(500), 10, 10000);
+        if (s_busy) return alert("Still building the last image.");
+        int maxObjects = std::clamp(numFromString<int>(m_max->getString()).unwrapOr(1000), 10, 10000);
         std::string style = STYLES[m_style];
         file::FilePickOptions options;
         options.filters = {{ "Images", { "*.png", "*.jpg", "*.jpeg", "*.bmp" } }};
@@ -189,7 +221,7 @@ protected:
             [editor = m_editor, style, maxObjects](Result<std::optional<std::filesystem::path>> result) {
                 if (!result) return alert("Could not open the file picker.");
                 auto path = result.unwrap();
-                if (path && editor->getParent()) importImage(editor, *path, style, maxObjects);
+                if (path && editor->getParent() && !s_busy) importImage(editor, *path, style, maxObjects);
             }
         );
         this->onClose(nullptr);
