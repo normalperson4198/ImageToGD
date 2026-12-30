@@ -8,6 +8,8 @@
 #include <stb_image.h>
 
 #include "art.hpp"
+#include "fit.hpp"
+#include <Geode/ui/TextInput.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -35,7 +37,7 @@ static std::string toHsv(int r, int g, int b) {
     return fmt::format("{}a{:.3f}a{:.3f}a1a1", static_cast<int>(std::round(h)), s, mx - 1.f);
 }
 
-static void importImage(LevelEditorLayer* editor, std::filesystem::path const& path) {
+static void importImage(LevelEditorLayer* editor, std::filesystem::path const& path, std::string const& style, int maxObjects) {
     auto data = file::readBinary(path);
     if (!data) return alert("Could not read that file.");
     auto bytes = data.unwrap();
@@ -48,16 +50,21 @@ static void importImage(LevelEditorLayer* editor, std::filesystem::path const& p
     int maxSize = static_cast<int>(mod->getSettingValue<int64_t>("max-size"));
     float px = static_cast<float>(mod->getSettingValue<int64_t>("pixel-size"));
     int colors = static_cast<int>(mod->getSettingValue<int64_t>("colors"));
-    auto style = mod->getSettingValue<std::string>("style");
     int dotId = static_cast<int>(mod->getSettingValue<int64_t>("dot-object-id"));
     float dotScale = mod->getSettingValue<int64_t>("dot-size") / 100.f;
     int id = static_cast<int>(mod->getSettingValue<int64_t>("object-id"));
     int layer = static_cast<int>(mod->getSettingValue<int64_t>("editor-layer"));
 
+    bool shaped = style == "Shapes";
     float shrink = std::min(1.f, static_cast<float>(maxSize) / std::max(w, h));
     int outW = std::max(1, static_cast<int>(w * shrink));
     int outH = std::max(1, static_cast<int>(h * shrink));
 
+    bool dots = style == "Dots";
+    std::vector<art::Color> palette;
+    std::vector<art::Shape> fitted;
+    std::vector<art::Rect> shapes;
+    while (true) {
     // average each block of source pixels, which keeps edges smoother than picking one
     std::vector<art::Color> source(outW * outH);
     std::vector<bool> solid(outW * outH, false);
@@ -78,19 +85,23 @@ static void importImage(LevelEditorLayer* editor, std::filesystem::path const& p
             solid[y * outW + x] = true;
         }
     }
-    stbi_image_free(pixels);
-
-    std::vector<art::Color> palette;
+    if (shaped) {
+        fitted = art::fit(source, solid, outW, outH, maxObjects);
+        break;
+    }
     auto grid = art::quantize(source, solid, colors, palette);
-
-    bool dots = style == "Dots";
-    std::vector<art::Rect> shapes;
+    shapes.clear();
     if (dots || style == "Pixels") {
         for (int i = 0; i < outW * outH; i++)
             if (grid[i] >= 0) shapes.push_back({ i % outW, i / outW, 1, 1, grid[i], 0 });
     } else {
         shapes = art::cover(grid, outW, outH, static_cast<int>(palette.size()), style == "Smart");
     }
+    if (static_cast<int>(shapes.size()) <= maxObjects || std::max(outW, outH) <= 8) break;
+    outW = std::max(1, outW * 9 / 10);
+    outH = std::max(1, outH * 9 / 10);
+    }
+    stbi_image_free(pixels);
 
     auto win = CCDirector::get()->getWinSize();
     auto center = editor->m_objectLayer->convertToNodeSpace(win / 2);
@@ -98,7 +109,17 @@ static void importImage(LevelEditorLayer* editor, std::filesystem::path const& p
     float top = center.y + outH * px / 2.f;
 
     std::string objects;
-    int count = static_cast<int>(shapes.size());
+    int count = static_cast<int>(shaped ? fitted.size() : shapes.size());
+    int z = 0;
+    for (auto const& f : fitted) {
+        objects += fmt::format(
+            "1,{},2,{:.3f},3,{:.3f},6,{:.2f},128,{:.4f},129,{:.4f},21,1011,41,1,43,{},20,{},25,{},121,1,64,1,67,1;",
+            id, left + f.x * px, top - f.y * px, f.angle * 57.29578f,
+            f.w * px / 30.f, f.h * px / 30.f,
+            toHsv(static_cast<int>(f.color.r), static_cast<int>(f.color.g), static_cast<int>(f.color.b)),
+            layer, z++
+        );
+    }
     for (auto const& s : shapes) {
         auto c = palette[s.color];
         float scale = px / 30.f * (dots ? dotScale : 1.f);
@@ -120,6 +141,72 @@ static void importImage(LevelEditorLayer* editor, std::filesystem::path const& p
     alert(fmt::format("Added {} objects on editor layer {}. Save the level to keep them.", count, layer));
 }
 
+class ImportPopup : public Popup {
+protected:
+    Ref<LevelEditorLayer> m_editor;
+    TextInput* m_max = nullptr;
+    ButtonSprite* m_styleSprite = nullptr;
+    size_t m_style = 0;
+    static constexpr std::array<char const*, 5> STYLES = { "Shapes", "Smart", "Rectangles", "Pixels", "Dots" };
+
+    bool init(LevelEditorLayer* editor) {
+        if (!Popup::init(260.f, 200.f)) return false;
+        m_editor = editor;
+        this->setTitle("Import Image");
+
+        auto label = CCLabelBMFont::create("Max objects", "goldFont.fnt");
+        label->setScale(.6f);
+        m_mainLayer->addChildAtPosition(label, Anchor::Center, { 0.f, 48.f });
+
+        m_max = TextInput::create(120.f, "500");
+        m_max->setCommonFilter(CommonFilter::Uint);
+        m_max->setString("500");
+        m_mainLayer->addChildAtPosition(m_max, Anchor::Center, { 0.f, 22.f });
+
+        m_styleSprite = ButtonSprite::create(STYLES[0], 120, true, "bigFont.fnt", "GJ_button_04.png", 30.f, .6f);
+        auto style = CCMenuItemSpriteExtra::create(m_styleSprite, this, menu_selector(ImportPopup::onStyle));
+        m_buttonMenu->addChildAtPosition(style, Anchor::Center, { 0.f, -20.f });
+
+        auto choose = CCMenuItemSpriteExtra::create(
+            ButtonSprite::create("Choose image"), this, menu_selector(ImportPopup::onChoose));
+        m_buttonMenu->addChildAtPosition(choose, Anchor::Center, { 0.f, -66.f });
+        return true;
+    }
+
+    void onStyle(CCObject*) {
+        m_style = (m_style + 1) % STYLES.size();
+        m_styleSprite->setString(STYLES[m_style]);
+    }
+
+    void onChoose(CCObject*) {
+        int maxObjects = std::clamp(numFromString<int>(m_max->getString()).unwrapOr(500), 10, 10000);
+        std::string style = STYLES[m_style];
+        file::FilePickOptions options;
+        options.filters = {{ "Images", { "*.png", "*.jpg", "*.jpeg", "*.bmp" } }};
+
+        async::spawn(
+            file::pick(file::PickMode::OpenFile, options),
+            [editor = m_editor, style, maxObjects](Result<std::optional<std::filesystem::path>> result) {
+                if (!result) return alert("Could not open the file picker.");
+                auto path = result.unwrap();
+                if (path && editor->getParent()) importImage(editor, *path, style, maxObjects);
+            }
+        );
+        this->onClose(nullptr);
+    }
+
+public:
+    static ImportPopup* create(LevelEditorLayer* editor) {
+        auto popup = new ImportPopup;
+        if (popup->init(editor)) {
+            popup->autorelease();
+            return popup;
+        }
+        delete popup;
+        return nullptr;
+    }
+};
+
 class $modify(ImportPauseLayer, EditorPauseLayer) {
     bool init(LevelEditorLayer* editor) {
         if (!EditorPauseLayer::init(editor)) return false;
@@ -139,16 +226,6 @@ class $modify(ImportPauseLayer, EditorPauseLayer) {
     }
 
     void onImport(CCObject*) {
-        file::FilePickOptions options;
-        options.filters = {{ "Images", { "*.png", "*.jpg", "*.jpeg", "*.bmp" } }};
-
-        async::spawn(
-            file::pick(file::PickMode::OpenFile, options),
-            [editor = Ref(m_editorLayer)](Result<std::optional<std::filesystem::path>> result) {
-                if (!result) return alert("Could not open the file picker.");
-                auto path = result.unwrap();
-                if (path && editor->getParent()) importImage(editor, *path);
-            }
-        );
+        ImportPopup::create(m_editorLayer)->show();
     }
 };
