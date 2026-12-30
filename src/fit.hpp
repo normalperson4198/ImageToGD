@@ -39,27 +39,71 @@ inline std::vector<Shape> fit(std::vector<Color> const& target, std::vector<bool
             }
     };
 
-    std::vector<int> inside;
+    // calls f(y, x0, x1) for each row of the pixels whose centres are inside s
+    auto spans = [&](Shape const& s, auto&& f) {
+        float c = std::cos(s.angle), n = std::sin(s.angle), hw = s.w / 2, hh = s.h / 2;
+        float ey = std::abs(n) * hw + std::abs(c) * hh;
+        for (int y = std::max(0, int(s.y - ey)); y <= std::min(H - 1, int(s.y + ey)); y++) {
+            float dy = y + .5f - s.y, lo = -1e9f, hi = 1e9f;
+            // keep lo..hi inside |dx * a + b| <= half
+            auto clip = [&](float a, float b, float half) {
+                if (std::abs(a) < 1e-6f) { if (std::abs(b) > half) hi = -1e9f; return; }
+                float p = (-half - b) / a, q = (half - b) / a;
+                lo = std::max(lo, std::min(p, q)); hi = std::min(hi, std::max(p, q));
+            };
+            clip(c, dy * n, hw);
+            clip(-n, dy * c, hh);
+            if (lo > hi) continue;
+            int x0 = std::max(0, static_cast<int>(std::ceil(s.x + lo - .5f)));
+            int x1 = std::min(W - 1, static_cast<int>(std::floor(s.x + hi - .5f)));
+            if (x0 <= x1) f(y, x0, x1);
+        }
+    };
+
+    // running totals along each row, so scoring a square costs O(height) instead of O(area)
+    struct Sum { double w, r, g, b, sq, err; int seen, good, bad; };
+    std::vector<Sum> pre((W + 1) * H);
+    auto prepare = [&] {
+        for (int y = 0; y < H; y++) {
+            Sum t {};
+            pre[y * (W + 1)] = t;
+            for (int x = 0; x < W; x++) {
+                int i = y * W + x;
+                if (!solid[i]) t.bad++;
+                else {
+                    t.good++;
+                    if (visible[i]) {
+                        double wt = weight[i], r = target[i].r, g = target[i].g, b = target[i].b;
+                        t.w += wt; t.r += wt * r; t.g += wt * g; t.b += wt * b;
+                        t.sq += wt * (2 * r * r + 4 * g * g + 3 * b * b);
+                        t.err += error[i]; t.seen++;
+                    }
+                }
+                pre[y * (W + 1) + x + 1] = t;
+            }
+        }
+    };
     // how much the error drops if s is painted here (higher is better)
     auto score = [&](Shape& s) {
-        inside.clear();
-        float r = 0, g = 0, b = 0, total = 0;
-        int good = 0, bad = 0;
-        raster(s, [&](int i) {
-            if (!solid[i]) { bad++; return; }
-            good++;
-            if (!visible[i]) return;
-            inside.push_back(i);
-            r += weight[i] * target[i].r; g += weight[i] * target[i].g; b += weight[i] * target[i].b;
-            total += weight[i];
+        double w = 0, r = 0, g = 0, b = 0, sq = 0, err = 0;
+        int seen = 0, good = 0, bad = 0;
+        spans(s, [&](int y, int x0, int x1) {
+            Sum const& l = pre[y * (W + 1) + x0];
+            Sum const& h = pre[y * (W + 1) + x1 + 1];
+            w += h.w - l.w; r += h.r - l.r; g += h.g - l.g; b += h.b - l.b;
+            sq += h.sq - l.sq; err += h.err - l.err;
+            seen += h.seen - l.seen; good += h.good - l.good; bad += h.bad - l.bad;
         });
-        if (inside.empty() || bad > std::min(12, good / 50)) return -1e30f;
-        s.color = { r / total, g / total, b / total };
-        float gain = 0;
-        for (int i : inside) gain += error[i] - weight[i] * dist(target[i], s.color);
-        return gain - bad * 60000.f;
+        if (!seen || bad > std::min(12, good / 50)) return -1e30f;
+        s.color = { float(r / w), float(g / w), float(b / w) };
+        return static_cast<float>(err - (sq - (2 * r * r + 4 * g * g + 3 * b * b) / w) - bad * 60000.0);
     };
-    auto set = [&](int i, Color c) { error[i] = weight[i] * dist(target[i], c); };
+    auto paint = [&](Shape const& s) {
+        spans(s, [&](int y, int x0, int x1) {
+            for (int i = y * W + x0; i <= y * W + x1; i++)
+                if (solid[i]) error[i] = weight[i] * dist(target[i], s.color);
+        });
+    };
     auto reset = [&] {
         for (int i = 0; i < P; i++) { visible[i] = solid[i]; if (solid[i]) error[i] = weight[i] * 120000.f; }
     };
@@ -106,29 +150,41 @@ inline std::vector<Shape> fit(std::vector<Color> const& target, std::vector<bool
     while (static_cast<int>(out.size()) < maxShapes && misses < 100) {
         double sum = sumError();
         if (sum <= 0) break;
+        prepare();
         float limit = out.size() < 20 ? static_cast<float>(W) : std::max(10.f, 4.f * W / std::sqrt(static_cast<float>(out.size())));
         auto [best, gain] = search(sum, limit, 120, 200);
         if (gain <= 0) { misses++; continue; }
         misses = 0;
         score(best);
-        for (int i : inside) set(i, best.color);
+        paint(best);
         out.push_back(best);
         if (progress && out.size() % 50 == 0) progress(static_cast<int>(out.size() * 30 / maxShapes));
     }
 
     // refinement: improve or relocate every square with all the others in place
     int n = static_cast<int>(out.size());
+    std::vector<int> above(P);
+    auto cover = [&](Shape const& s, int d) {
+        spans(s, [&](int y, int x0, int x1) {
+            for (int i = y * W + x0; i <= y * W + x1; i++) above[i] += d;
+        });
+    };
     for (int pass = 0; pass < passes; pass++) {
+        // error holds only the squares below k, above counts the squares on top of k
+        reset();
+        std::fill(above.begin(), above.end(), 0);
+        for (auto const& s : out) cover(s, 1);
         for (int k = 0; k < n; k++) {
-            reset();
-            for (int j = 0; j < k; j++) raster(out[j], [&](int i) { if (solid[i]) set(i, out[j].color); });
-            for (int j = k + 1; j < n; j++) raster(out[j], [&](int i) { visible[i] = 0; });
+            cover(out[k], -1);
+            for (int i = 0; i < P; i++) visible[i] = solid[i] && !above[i];
+            prepare();
             Shape current = out[k];
             float currentScore = score(current);
             climb(current, currentScore, 160);
             auto [fresh, freshScore] = search(sumError(), std::max(10.f, W / 8.f), 30, 60);
             if (freshScore > currentScore) out[k] = fresh;
             else if (currentScore > -1e30f) out[k] = current;
+            paint(out[k]);
             if (progress && k % 50 == 0) progress(30 + (pass * n + k) * 70 / (passes * n));
         }
     }

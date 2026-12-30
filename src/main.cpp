@@ -181,7 +181,7 @@ protected:
     static constexpr std::array<char const*, 5> STYLES = { "Shapes", "Smart", "Rectangles", "Pixels", "Dots" };
 
     bool init(LevelEditorLayer* editor) {
-        if (!Popup::init(260.f, 200.f)) return false;
+        if (!Popup::init(260.f, 230.f)) return false;
         m_editor = editor;
         this->setTitle("Import Image");
 
@@ -200,13 +200,42 @@ protected:
 
         auto choose = CCMenuItemSpriteExtra::create(
             ButtonSprite::create("Choose image"), this, menu_selector(ImportPopup::onChoose));
-        m_buttonMenu->addChildAtPosition(choose, Anchor::Center, { 0.f, -66.f });
+        m_buttonMenu->addChildAtPosition(choose, Anchor::Center, { 0.f, -56.f });
+
+        // no system dialog, which can end up stuck behind a fullscreen game
+        auto folder = CCMenuItemSpriteExtra::create(
+            ButtonSprite::create("Use folder image"), this, menu_selector(ImportPopup::onFolder));
+        folder->setScale(.8f);
+        folder->m_baseScale = .8f;
+        m_buttonMenu->addChildAtPosition(folder, Anchor::Center, { 0.f, -90.f });
         return true;
     }
 
     void onStyle(CCObject*) {
         m_style = (m_style + 1) % STYLES.size();
         m_styleSprite->setString(STYLES[m_style]);
+    }
+
+    // imports the newest image in the mod's config folder
+    void onFolder(CCObject*) {
+        if (s_busy) return alert("Still building the last image.");
+        auto dir = Mod::get()->getConfigDir();
+        std::error_code ec;
+        std::filesystem::path newest;
+        std::filesystem::file_time_type newestTime {};
+        for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+            auto ext = string::toLower(string::pathToString(it->path().extension()));
+            if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".bmp") continue;
+            std::error_code timeError;
+            auto time = it->last_write_time(timeError);
+            if (timeError || (!newest.empty() && time <= newestTime)) continue;
+            newest = it->path();
+            newestTime = time;
+        }
+        if (newest.empty()) return alert(fmt::format("Put a PNG, JPG or BMP into:\n{}", string::pathToString(dir)));
+        int maxObjects = std::clamp(numFromString<int>(m_max->getString()).unwrapOr(1000), 10, 10000);
+        importImage(m_editor, newest, STYLES[m_style], maxObjects);
+        this->onClose(nullptr);
     }
 
     void onChoose(CCObject*) {
