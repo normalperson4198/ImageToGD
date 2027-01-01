@@ -5,7 +5,7 @@
 #include <random>
 
 namespace art {
-struct Shape { float x, y, w, h, angle; Color color; };
+struct Shape { float x, y, w, h, angle; Color color; bool ellipse = false; };
 
 // Fits rotated squares to the picture, then keeps revisiting each one to improve it.
 // Edges count for more, so eyes and outlines get more of the budget.
@@ -53,6 +53,14 @@ inline std::vector<Shape> fit(std::vector<Color> const& target, std::vector<bool
             };
             clip(c, dy * n, hw);
             clip(-n, dy * c, hh);
+            if (s.ellipse && lo <= hi) {
+                // solve the rotated ellipse equation for this row
+                float a = hw * hw, b = hh * hh;
+                float A = c * c / a + n * n / b, B = 2 * c * n * dy * (1 / a - 1 / b);
+                float C = dy * dy * (n * n / a + c * c / b) - 1, D = B * B - 4 * A * C;
+                if (D < 0) continue;
+                lo = (-B - std::sqrt(D)) / (2 * A); hi = (-B + std::sqrt(D)) / (2 * A);
+            }
             if (lo > hi) continue;
             int x0 = std::max(0, static_cast<int>(std::ceil(s.x + lo - .5f)));
             int x1 = std::min(W - 1, static_cast<int>(std::floor(s.x + hi - .5f)));
@@ -113,7 +121,7 @@ inline std::vector<Shape> fit(std::vector<Color> const& target, std::vector<bool
         int i = std::lower_bound(total.begin(), total.end(), rnd(0, 1) * sum) - total.begin();
         i = std::min(i, P - 1);
         return Shape { i % W + .5f, i / W + .5f, std::exp(rnd(0, std::log(limit))),
-                       std::exp(rnd(0, std::log(limit))), rnd(0, 3.14159f), {} };
+                       std::exp(rnd(0, std::log(limit))), rnd(0, 3.14159f), {}, rnd(0, 1) < .5f };
     };
     auto sumError = [&] {
         double sum = 0;
@@ -123,7 +131,8 @@ inline std::vector<Shape> fit(std::vector<Color> const& target, std::vector<bool
     auto climb = [&](Shape& best, float& bestScore, int steps) {
         for (int k = 0; k < steps; k++) {
             Shape s = best;
-            switch (k % 4) {
+            switch (k % 5) {
+                case 4: s.ellipse = !s.ellipse; break;
                 case 0: s.x += rnd(-3, 3); s.y += rnd(-3, 3); break;
                 case 1: s.w = std::max(1.f, s.w * rnd(.75f, 1.33f)); break;
                 case 2: s.h = std::max(1.f, s.h * rnd(.75f, 1.33f)); break;

@@ -122,8 +122,8 @@ static void importImage(LevelEditorLayer* editor, std::filesystem::path const& p
     for (auto const& f : fitted) {
         objects += fmt::format(
             "1,{},2,{:.3f},3,{:.3f},6,{:.2f},128,{:.4f},129,{:.4f},21,1011,41,1,43,{},20,{},25,{},121,1,64,1,67,1;",
-            id, left + f.x * px, top - f.y * px, f.angle * 57.29578f,
-            f.w * px / 30.f, f.h * px / 30.f,
+            f.ellipse ? dotId : id, left + f.x * px, top - f.y * px, f.angle * 57.29578f,
+            f.w * px / 30.f * (f.ellipse ? dotScale : 1.f), f.h * px / 30.f * (f.ellipse ? dotScale : 1.f),
             toHsv(static_cast<int>(f.color.r), static_cast<int>(f.color.g), static_cast<int>(f.color.b)),
             layer, z++
         );
