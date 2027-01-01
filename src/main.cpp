@@ -8,6 +8,7 @@
 #include <stb_image.h>
 
 #include "art.hpp"
+#include "builder.hpp"
 #include "fit.hpp"
 #include <Geode/ui/TextInput.hpp>
 
@@ -20,23 +21,6 @@ using namespace geode::prelude;
 
 static void alert(std::string const& text) {
     FLAlertLayer::create("Image Importer", text, "OK")->show();
-}
-
-// GD HSV string applied on top of the constant white channel (1011)
-static std::string toHsv(int r, int g, int b) {
-    float rf = r / 255.f, gf = g / 255.f, bf = b / 255.f;
-    float mx = std::max({rf, gf, bf});
-    float d = mx - std::min({rf, gf, bf});
-    float h = 0.f;
-    if (d > 0.f) {
-        if (mx == rf) h = 60.f * std::fmod((gf - bf) / d, 6.f);
-        else if (mx == gf) h = 60.f * ((bf - rf) / d + 2.f);
-        else h = 60.f * ((rf - gf) / d + 4.f);
-    }
-    if (h > 180.f) h -= 360.f;
-    if (h < -180.f) h += 360.f;
-    float s = mx > 0.f ? d / mx : 0.f;
-    return fmt::format("{}a{:.3f}a{:.3f}a1a1", static_cast<int>(std::round(h)), s, mx - 1.f);
 }
 
 static std::atomic_bool s_busy = false;
@@ -110,58 +94,51 @@ static void importImage(LevelEditorLayer* editor, std::filesystem::path const& p
     }
     stbi_image_free(pixels);
 
+    float seconds = static_cast<float>(mod->getSettingValue<int64_t>("build-seconds"));
+
     auto finish = [=](LevelEditorLayer* editor, std::vector<art::Shape> const& fitted) {
-    auto win = CCDirector::get()->getWinSize();
-    auto center = editor->m_objectLayer->convertToNodeSpace(win / 2);
-    float left = center.x - outW * px / 2.f;
-    float top = center.y + outH * px / 2.f;
+        auto win = CCDirector::get()->getWinSize();
+        auto center = editor->m_objectLayer->convertToNodeSpace(win / 2);
+        float left = center.x - outW * px / 2.f;
+        float top = center.y + outH * px / 2.f;
 
-    std::string objects;
-    int count = static_cast<int>(shaped ? fitted.size() : shapes.size());
-    int z = 0;
-    for (auto const& f : fitted) {
-        objects += fmt::format(
-            "1,{},2,{:.3f},3,{:.3f},6,{:.2f},128,{:.4f},129,{:.4f},21,1011,41,1,43,{},20,{},25,{},121,1,64,1,67,1;",
-            f.ellipse ? dotId : id, left + f.x * px, top - f.y * px, f.angle * 57.29578f,
-            f.w * px / 30.f * (f.ellipse ? dotScale : 1.f), f.h * px / 30.f * (f.ellipse ? dotScale : 1.f),
-            toHsv(static_cast<int>(f.color.r), static_cast<int>(f.color.g), static_cast<int>(f.color.b)),
-            layer, z++
-        );
-    }
-    for (auto const& s : shapes) {
-        auto c = palette[s.color];
-        float scale = px / 30.f * (dots ? dotScale : 1.f);
-        objects += fmt::format(
-            "1,{},2,{:.3f},3,{:.3f},128,{:.4f},129,{:.4f},21,1011,41,1,43,{},20,{},25,{},121,1,64,1,67,1;",
-            dots ? dotId : id,
-            left + (s.x + s.w / 2.f) * px,
-            top - (s.y + s.h / 2.f) * px,
-            s.w * scale,
-            s.h * scale,
-            toHsv(static_cast<int>(c.r), static_cast<int>(c.g), static_cast<int>(c.b)),
-            layer,
-            s.z
-        );
-    }
+        std::vector<build::Piece> pieces;
+        pieces.reserve(fitted.size() + shapes.size());
+        auto add = [&](int object, float x, float y, float w, float h, float angle, art::Color c, int z, bool ellipse) {
+            pieces.push_back({ object, { left + x * px, top - y * px }, w, h, angle,
+                static_cast<int>(std::lround(c.r)), static_cast<int>(std::lround(c.g)),
+                static_cast<int>(std::lround(c.b)), layer, z, ellipse });
+        };
+        int z = 0;
+        for (auto const& f : fitted) {
+            float grow = px * (f.ellipse ? dotScale : 1.f);
+            add(f.ellipse ? dotId : id, f.x, f.y, f.w * grow, f.h * grow, f.angle, f.color, z++, f.ellipse);
+        }
+        for (auto const& s : shapes) {
+            float grow = px * (dots ? dotScale : 1.f);
+            add(dots ? dotId : id, s.x + s.w / 2.f, s.y + s.h / 2.f, s.w * grow, s.h * grow, 0.f, palette[s.color], s.z, dots);
+        }
 
-    if (!count) return alert("The image is fully transparent.");
-    editor->createObjectsFromString(objects, true, true);
-    alert(fmt::format("Added {} objects on editor layer {}. Save the level to keep them.", count, layer));
+        if (pieces.empty()) return alert("The image is fully transparent.");
+        if (!build::Builder::start(editor, pieces, seconds)) alert("One of the object IDs in the mod settings does not exist.");
     };
 
     if (!shaped) return finish(editor, {});
 
     // fitting takes a while, so it runs off the main thread
     s_busy = true;
-    auto note = Notification::create("Building image... 0%", NotificationIcon::Loading, 0.f);
+    auto note = Notification::create("Planning image... 0%", NotificationIcon::Loading, 0.f);
     note->show();
     std::thread([=, editor = Ref<LevelEditorLayer>(editor), note = Ref<Notification>(note),
                  source = std::move(fitSource), solid = std::move(fitSolid)]() mutable {
-        auto fitted = art::fit(source, solid, outW, outH, maxObjects, passes, [raw = note.data()](int percent) {
+        art::Options options;
+        options.passes = passes;
+        art::Fitter fitter(source, solid, outW, outH, options);
+        auto fitted = fitter.run(maxObjects, [raw = note.data()](int percent) {
             queueInMainThread([note = raw, percent] {
-                if (s_busy) note->setString(fmt::format("Building image... {}%", percent));
+                if (s_busy) note->setString(fmt::format("Planning image... {}%", percent));
             });
-        });
+        }, nullptr);
         // the refs are moved so they are only released on the main thread
         queueInMainThread([finish, fitted = std::move(fitted), editor = std::move(editor), note = std::move(note)] {
             s_busy = false;
@@ -218,7 +195,7 @@ protected:
 
     // imports the newest image in the mod's config folder
     void onFolder(CCObject*) {
-        if (s_busy) return alert("Still building the last image.");
+        if (s_busy || build::Builder::active(m_editor)) return alert("Still building the last image.");
         auto dir = Mod::get()->getConfigDir();
         std::error_code ec;
         std::filesystem::path newest;
@@ -239,7 +216,7 @@ protected:
     }
 
     void onChoose(CCObject*) {
-        if (s_busy) return alert("Still building the last image.");
+        if (s_busy || build::Builder::active(m_editor)) return alert("Still building the last image.");
         int maxObjects = std::clamp(numFromString<int>(m_max->getString()).unwrapOr(1000), 10, 10000);
         std::string style = STYLES[m_style];
         file::FilePickOptions options;
@@ -250,7 +227,7 @@ protected:
             [editor = m_editor, style, maxObjects](Result<std::optional<std::filesystem::path>> result) {
                 if (!result) return alert("Could not open the file picker.");
                 auto path = result.unwrap();
-                if (path && editor->getParent() && !s_busy) importImage(editor, *path, style, maxObjects);
+                if (path && editor->getParent() && !s_busy && !build::Builder::active(editor)) importImage(editor, *path, style, maxObjects);
             }
         );
         this->onClose(nullptr);
@@ -271,6 +248,9 @@ public:
 class $modify(ImportPauseLayer, EditorPauseLayer) {
     bool init(LevelEditorLayer* editor) {
         if (!EditorPauseLayer::init(editor)) return false;
+
+        // finish the picture now, so saving or leaving never keeps half of it
+        if (auto builder = build::Builder::active(editor)) builder->finish();
 
         auto menu = this->getChildByID("actions-menu");
         if (!menu) return true;

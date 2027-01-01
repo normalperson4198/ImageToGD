@@ -6,7 +6,7 @@
         "mac": "2.2081",
         "ios": "2.2081"
     },
-    "version": "v1.3.1",
+    "version": "v1.4.0",
     "id": "yourname.image-importer",
     "name": "Image Importer",
     "developer": "YourName",
@@ -68,10 +68,17 @@
             "min": 32,
             "max": 400
         },
+        "build-seconds": {
+            "type": "int",
+            "name": "Build animation length in seconds (0 = instant)",
+            "default": 45,
+            "min": 0,
+            "max": 600
+        },
         "quality": {
             "type": "int",
-            "name": "Shapes refinement passes (more = sharper, slower)",
-            "default": 20,
+            "name": "Max refinement passes (stops early when done)",
+            "default": 8,
             "min": 0,
             "max": 100
         }
