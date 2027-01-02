@@ -11,6 +11,7 @@
 #include "builder.hpp"
 #include "fit.hpp"
 #include <Geode/ui/TextInput.hpp>
+#include <Geode/ui/GeodeUI.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -38,7 +39,7 @@ static void importImage(LevelEditorLayer* editor, std::filesystem::path const& p
     bool shaped = style == "Shapes";
     int passes = static_cast<int>(mod->getSettingValue<int64_t>("quality"));
     int maxSize = static_cast<int>(mod->getSettingValue<int64_t>(shaped ? "shapes-size" : "max-size"));
-    float px = static_cast<float>(mod->getSettingValue<int64_t>("pixel-size"));
+    float blocks = static_cast<float>(mod->getSettingValue<int64_t>("image-blocks"));
     int colors = static_cast<int>(mod->getSettingValue<int64_t>("colors"));
     int dotId = static_cast<int>(mod->getSettingValue<int64_t>("dot-object-id"));
     float dotScale = mod->getSettingValue<int64_t>("dot-size") / 100.f;
@@ -93,6 +94,9 @@ static void importImage(LevelEditorLayer* editor, std::filesystem::path const& p
     outH = std::max(1, outH * 9 / 10);
     }
     stbi_image_free(pixels);
+
+    // editor units per picture pixel, so the longer side is `blocks` blocks (30 units each)
+    float px = blocks * 30.f / std::max(outW, outH);
 
     float seconds = static_cast<float>(mod->getSettingValue<int64_t>("build-seconds"));
 
@@ -158,18 +162,39 @@ protected:
     static constexpr std::array<char const*, 5> STYLES = { "Shapes", "Smart", "Rectangles", "Pixels", "Dots" };
 
     bool init(LevelEditorLayer* editor) {
-        if (!Popup::init(260.f, 230.f)) return false;
+        if (!Popup::init(260.f, 280.f)) return false;
         m_editor = editor;
         this->setTitle("Import Image");
 
         auto label = CCLabelBMFont::create("Max objects", "goldFont.fnt");
         label->setScale(.6f);
-        m_mainLayer->addChildAtPosition(label, Anchor::Center, { 0.f, 48.f });
+        m_mainLayer->addChildAtPosition(label, Anchor::Center, { -60.f, 48.f });
 
-        m_max = TextInput::create(120.f, "1000");
+        m_max = TextInput::create(90.f, "1000");
         m_max->setCommonFilter(CommonFilter::Uint);
         m_max->setString("1000");
-        m_mainLayer->addChildAtPosition(m_max, Anchor::Center, { 0.f, 22.f });
+        m_mainLayer->addChildAtPosition(m_max, Anchor::Center, { -60.f, 22.f });
+
+        auto sizeLabel = CCLabelBMFont::create("Size (blocks)", "goldFont.fnt");
+        sizeLabel->setScale(.55f);
+        m_mainLayer->addChildAtPosition(sizeLabel, Anchor::Center, { 60.f, 48.f });
+
+        // saved as the mod setting, so it is remembered next time
+        auto size = TextInput::create(90.f, "7");
+        size->setCommonFilter(CommonFilter::Uint);
+        size->setString(fmt::format("{}", Mod::get()->getSettingValue<int64_t>("image-blocks")));
+        size->setCallback([](std::string const& text) {
+            if (auto value = numFromString<int>(text)) {
+                Mod::get()->setSettingValue<int64_t>("image-blocks", std::clamp(value.unwrap(), 1, 100));
+            }
+        });
+        m_mainLayer->addChildAtPosition(size, Anchor::Center, { 60.f, 22.f });
+
+        auto settings = CCMenuItemSpriteExtra::create(
+            ButtonSprite::create("All settings"), this, menu_selector(ImportPopup::onSettings));
+        settings->setScale(.65f);
+        settings->m_baseScale = .65f;
+        m_buttonMenu->addChildAtPosition(settings, Anchor::Center, { 0.f, -120.f });
 
         m_styleSprite = ButtonSprite::create(STYLES[0], 120, true, "bigFont.fnt", "GJ_button_04.png", 30.f, .6f);
         auto style = CCMenuItemSpriteExtra::create(m_styleSprite, this, menu_selector(ImportPopup::onStyle));
@@ -191,6 +216,12 @@ protected:
     void onStyle(CCObject*) {
         m_style = (m_style + 1) % STYLES.size();
         m_styleSprite->setString(STYLES[m_style]);
+    }
+
+    // closes this window too, so it never shows an out-of-date size
+    void onSettings(CCObject*) {
+        openSettingsPopup(Mod::get());
+        this->onClose(nullptr);
     }
 
     // imports the newest image in the mod's config folder

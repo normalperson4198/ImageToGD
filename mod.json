@@ -6,7 +6,7 @@
         "mac": "2.2081",
         "ios": "2.2081"
     },
-    "version": "v1.4.0",
+    "version": "v1.4.2",
     "id": "yourname.image-importer",
     "name": "Image Importer",
     "developer": "YourName",
@@ -19,12 +19,12 @@
             "min": 8,
             "max": 200
         },
-        "pixel-size": {
+        "image-blocks": {
             "type": "int",
-            "name": "Pixel size (editor units, 30 = 1 block)",
-            "default": 2,
+            "name": "Image size (blocks, longest side)",
+            "default": 7,
             "min": 1,
-            "max": 30
+            "max": 100
         },
         "object-id": {
             "type": "int",
